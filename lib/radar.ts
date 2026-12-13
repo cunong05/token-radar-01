@@ -4,7 +4,7 @@
 // protocol name is special-cased anywhere: one scoring function ranks every
 // row, and the same farm-plan builder writes every plan.
 //
-// Value model ("radar-2"), stated in full on the dashboard:
+// Value model ("radar-3"), stated in full on the dashboard:
 //   implied = TVL x sectorMultiple(category) x growthFactor x ageFactor x chainFactor
 //   sectorMultiple  sector FDV/TVL assumption, 0.22 - 0.34, from the category
 //   growthFactor    1 + clamp(change_7d, -50, +150) x 0.005   (0.75 - 1.75)
@@ -15,6 +15,17 @@
 // The board ranks pre-token protocols only; protocols whose token already
 // trades are set aside as a separate live list showing the market's own
 // capitalisation, never a model value.
+//
+// Radar-3 adds transparency around the same core value, so a reader can see
+// exactly why each row sits where it does:
+//   score        0-100, log-scaled across the board (100 = the top row)
+//   value band   low/high scenarios: sector multiple -/+ 0.06 with the
+//                growth term halved (low) or kept whole (high)
+//   confidence   high/medium/low from data completeness and stability:
+//                reported growth, known age, TVL size, chain spread
+//   risk flags   plain-language warnings read off the protocol's own record
+//   why          one sentence naming the main driver of the rank, including
+//                how the implied rank compares with the raw TVL rank
 //
 // Wrapped, staked, bridged and exchange products are excluded from ranking
 // even when they record no token of their own: they are a live token's
@@ -55,6 +66,19 @@ export interface BoardRow {
   on_watchlist: boolean;
   token_status: 'pre-token';
   implied_value_usd: number;
+  /** 0-100, log-scaled across the board; 100 is the top row. */
+  score: number;
+  /** Where this protocol would sit ranked by raw TVL alone. */
+  tvl_rank: number;
+  /** Scenario range around the implied value (see header). */
+  value_band_usd: { low: number; high: number };
+  confidence: 'high' | 'medium' | 'low';
+  /** Why the confidence grade is what it is, in plain words. */
+  confidence_notes: string[];
+  /** Warnings read off this protocol's own record; empty when none apply. */
+  risk_flags: string[];
+  /** One sentence: the main driver of this rank. */
+  why: string;
   model: {
     sector_multiple: number;
     growth_pct: number;
@@ -75,6 +99,19 @@ export interface LiveRow {
   change_7d: number | null;
 }
 
+export interface RadarSummary {
+  total_tvl_usd: number;
+  total_implied_usd: number;
+  median_implied_usd: number;
+  top10_implied_usd: number;
+  /** Share of the board's implied value held by the top 10, 0-1. */
+  top10_share: number;
+  watchlist_in_top10: number;
+  confidence_counts: { high: number; medium: number; low: number };
+  top_categories: { category: string; count: number; implied_usd: number }[];
+  top_chains: { chain: string; count: number }[];
+}
+
 export interface RadarData {
   as_of: string;
   source: string;
@@ -84,11 +121,12 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   live_size: number;
+  summary: RadarSummary;
   rows: BoardRow[];
   live: LiveRow[];
 }
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 export const MODEL_FORMULA =
   'implied = TVL x sectorMultiple(category) x growthFactor x ageFactor x chainFactor';
 export const LIVE_ROWS = 24;
@@ -159,6 +197,97 @@ export function scoreProtocol(p: SnapshotProtocol, asOf: string): {
   const chainFactor = 1 + 0.02 * Math.min(Math.max(p.chains.length - 1, 0), 6);
   const implied = Math.max(1, Math.round(p.tvl_usd * sector * growthFactor * ageFactor * chainFactor));
   return { implied, sector, growthPct, growthFactor, ageFactor, chainFactor, age };
+}
+
+/** Short dollar form for sentences: $1.23B, $45.6M, $789K. */
+export function moneyShort(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/**
+ * Scenario band around the implied value. Low: the sector multiple drops
+ * 0.06 and only half the growth term survives. High: the sector multiple
+ * rises 0.06 with growth kept whole. Same factors otherwise, so the band
+ * shows model sensitivity, not a price forecast.
+ */
+export function valueBand(p: SnapshotProtocol, s: ReturnType<typeof scoreProtocol>): { low: number; high: number } {
+  const lowSector = Math.max(0.05, s.sector - 0.06);
+  const lowGrowth = 1 + (s.growthFactor - 1) / 2;
+  const low = Math.max(1, Math.round(p.tvl_usd * lowSector * lowGrowth * s.ageFactor * s.chainFactor));
+  const high = Math.max(s.implied, Math.round(p.tvl_usd * (s.sector + 0.06) * s.growthFactor * s.ageFactor * s.chainFactor));
+  return { low: Math.min(low, s.implied), high };
+}
+
+/**
+ * Confidence in the row's inputs, graded from the record itself: growth
+ * reported, age known, TVL deep enough to be stable, chains spread out.
+ * Each point is stated so the grade can be checked, not just trusted.
+ */
+export function confidenceOf(
+  p: SnapshotProtocol,
+  age: number | null,
+): { grade: 'high' | 'medium' | 'low'; notes: string[] } {
+  let points = 0;
+  const notes: string[] = [];
+  if (p.change_7d !== null) { points += 1; notes.push('7-day TVL change is reported'); }
+  else notes.push('7-day TVL change is not reported, so growth is assumed flat');
+  if (age !== null) { points += 1; notes.push(`tracked for ${age} days with no token recorded`); }
+  else notes.push('listing date is unknown, so age credit is assumed, not measured');
+  if (p.tvl_usd >= 50_000_000) { points += 1; notes.push(`TVL of ${moneyShort(p.tvl_usd)} is deep enough to be stable week to week`); }
+  else if (p.tvl_usd >= 5_000_000) notes.push(`TVL of ${moneyShort(p.tvl_usd)} is mid-sized; one large depositor can move it`);
+  else notes.push(`TVL of ${moneyShort(p.tvl_usd)} is thin; the implied value rests on a small base`);
+  if (p.chains.length >= 3) { points += 1; notes.push(`live on ${p.chains.length} chains, so no single chain carries the whole record`); }
+  else if (p.chains.length === 0) notes.push('no chains are recorded for this protocol');
+  const grade = points >= 3 ? 'high' : points === 2 ? 'medium' : 'low';
+  return { grade, notes };
+}
+
+/** Plain-language warnings read off the protocol's own record. */
+export function riskFlags(p: SnapshotProtocol, age: number | null): string[] {
+  const flags: string[] = [];
+  if (p.change_7d !== null && p.change_7d <= -20)
+    flags.push(`TVL fell ${Math.abs(p.change_7d).toFixed(1)}% in 7 days — the base under this value is shrinking`);
+  if (p.change_7d !== null && p.change_7d >= 100)
+    flags.push(`TVL jumped ${p.change_7d.toFixed(1)}% in 7 days — growth this fast often retraces`);
+  if (p.change_7d === null) flags.push('No 7-day change reported; momentum is unknown');
+  if (age !== null && age < 90) flags.push(`Tracked only ${age} days — a short record for a launch candidate`);
+  if (age === null) flags.push('Listing date unknown; how long it has run tokenless cannot be verified');
+  if (p.tvl_usd < 1_000_000) flags.push(`TVL under $1M (${moneyShort(p.tvl_usd)}) — implied value is small and fragile`);
+  if (p.chains.length === 1) flags.push(`Single chain (${p.chains[0]}) — one chain's outage or incentive end hits the whole record`);
+  if (p.category === null) flags.push('No category recorded; the sector multiple is the default assumption');
+  return flags;
+}
+
+/**
+ * One sentence naming why the row ranks where it does: the TVL base, the
+ * factor that moves it most, and how the implied rank compares with the
+ * raw TVL rank.
+ */
+export function whyRanked(
+  p: SnapshotProtocol,
+  s: ReturnType<typeof scoreProtocol>,
+  rank: number,
+  tvlRank: number,
+): string {
+  const drivers: { label: string; pull: number }[] = [
+    { label: `a ${s.sector.toFixed(2)} sector multiple for ${p.category ?? 'its category'}`, pull: s.sector / 0.26 },
+    { label: s.growthPct >= 0 ? `${s.growthPct.toFixed(1)}% weekly TVL growth` : `${Math.abs(s.growthPct).toFixed(1)}% weekly TVL decline`, pull: s.growthFactor },
+    { label: s.age === null ? 'an assumed age factor (listing date unknown)' : `${s.age} days tracked tokenless`, pull: s.ageFactor / 0.9 },
+    { label: p.chains.length > 1 ? `presence on ${p.chains.length} chains` : 'a single-chain footprint', pull: s.chainFactor },
+  ];
+  drivers.sort((a, b) => Math.abs(Math.log(b.pull)) - Math.abs(Math.log(a.pull)));
+  const main = drivers[0]!;
+  const places = (n: number) => `${n} place${n === 1 ? '' : 's'}`;
+  const vs =
+    rank < tvlRank
+      ? `That lifts it ${places(tvlRank - rank)} above its raw TVL rank of #${tvlRank}.`
+      : rank > tvlRank
+        ? `That holds it ${places(rank - tvlRank)} below its raw TVL rank of #${tvlRank}.`
+        : `That matches its raw TVL rank of #${tvlRank} exactly.`;
+  return `Ranks #${rank} on ${moneyShort(p.tvl_usd)} of TVL, moved most by ${main.label}, for an implied ${moneyShort(s.implied)}. ${vs}`;
 }
 
 /** True when the snapshot records no token at all for the protocol. */
@@ -270,28 +399,84 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     (a, b) => b.s.implied - a.s.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0),
   );
   const watch = new Set(snapshot.watchlist);
-  return scored.map((x, i) => ({
-    rank: i + 1,
-    slug: x.p.slug,
-    name: x.p.name,
-    category: x.p.category,
-    chains: x.p.chains,
-    tvl_usd: x.p.tvl_usd,
-    change_7d: x.p.change_7d,
-    listed_at: x.p.listed_at,
-    age_days: x.s.age,
-    on_watchlist: watch.has(x.p.slug),
-    token_status: 'pre-token' as const,
-    implied_value_usd: x.s.implied,
-    model: {
-      sector_multiple: x.s.sector,
-      growth_pct: round4(x.s.growthPct),
-      growth_factor: round4(x.s.growthFactor),
-      age_factor: round4(x.s.ageFactor),
-      chain_factor: round4(x.s.chainFactor),
+  // Raw TVL rank, for the "why" comparison, and the log scale for scores.
+  const tvlOrder = [...scored].sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
+  const tvlRank = new Map(tvlOrder.map((x, i) => [x.p.slug, i + 1]));
+  const logTop = Math.log10(Math.max(10, scored[0]?.s.implied ?? 10));
+  const logBottom = Math.log10(Math.max(1, scored[scored.length - 1]?.s.implied ?? 1));
+  const logSpan = Math.max(0.0001, logTop - logBottom);
+  return scored.map((x, i) => {
+    const rank = i + 1;
+    const conf = confidenceOf(x.p, x.s.age);
+    return {
+      rank,
+      slug: x.p.slug,
+      name: x.p.name,
+      category: x.p.category,
+      chains: x.p.chains,
+      tvl_usd: x.p.tvl_usd,
+      change_7d: x.p.change_7d,
+      listed_at: x.p.listed_at,
+      age_days: x.s.age,
+      on_watchlist: watch.has(x.p.slug),
+      token_status: 'pre-token' as const,
+      implied_value_usd: x.s.implied,
+      score: Math.round((100 * (Math.log10(Math.max(1, x.s.implied)) - logBottom)) / logSpan),
+      tvl_rank: tvlRank.get(x.p.slug) ?? rank,
+      value_band_usd: valueBand(x.p, x.s),
+      confidence: conf.grade,
+      confidence_notes: conf.notes,
+      risk_flags: riskFlags(x.p, x.s.age),
+      why: whyRanked(x.p, x.s, rank, tvlRank.get(x.p.slug) ?? rank),
+      model: {
+        sector_multiple: x.s.sector,
+        growth_pct: round4(x.s.growthPct),
+        growth_factor: round4(x.s.growthFactor),
+        age_factor: round4(x.s.ageFactor),
+        chain_factor: round4(x.s.chainFactor),
+      },
+      farm_steps: farmSteps(x.p, x.s.age),
+    };
+  });
+}
+
+/** Board-level totals the dashboard header and spotlight read. */
+export function summarise(board: BoardRow[]): RadarSummary {
+  const totalImplied = board.reduce((a, r) => a + r.implied_value_usd, 0);
+  const top10 = board.slice(0, 10);
+  const top10Implied = top10.reduce((a, r) => a + r.implied_value_usd, 0);
+  const sorted = board.map((r) => r.implied_value_usd).sort((a, b) => a - b);
+  const median = sorted.length === 0 ? 0 : sorted[Math.floor(sorted.length / 2)]!;
+  const byCategory = new Map<string, { count: number; implied: number }>();
+  const byChain = new Map<string, number>();
+  for (const r of board) {
+    const cat = r.category ?? 'Uncategorised';
+    const c = byCategory.get(cat) ?? { count: 0, implied: 0 };
+    c.count += 1; c.implied += r.implied_value_usd;
+    byCategory.set(cat, c);
+    for (const chain of r.chains) byChain.set(chain, (byChain.get(chain) ?? 0) + 1);
+  }
+  return {
+    total_tvl_usd: board.reduce((a, r) => a + r.tvl_usd, 0),
+    total_implied_usd: totalImplied,
+    median_implied_usd: median,
+    top10_implied_usd: top10Implied,
+    top10_share: totalImplied === 0 ? 0 : round4(top10Implied / totalImplied),
+    watchlist_in_top10: top10.filter((r) => r.on_watchlist).length,
+    confidence_counts: {
+      high: board.filter((r) => r.confidence === 'high').length,
+      medium: board.filter((r) => r.confidence === 'medium').length,
+      low: board.filter((r) => r.confidence === 'low').length,
     },
-    farm_steps: farmSteps(x.p, x.s.age),
-  }));
+    top_categories: [...byCategory.entries()]
+      .map(([category, v]) => ({ category, count: v.count, implied_usd: v.implied }))
+      .sort((a, b) => b.implied_usd - a.implied_usd)
+      .slice(0, 6),
+    top_chains: [...byChain.entries()]
+      .map(([chain, count]) => ({ chain, count }))
+      .sort((a, b) => b.count - a.count || (a.chain < b.chain ? -1 : 1))
+      .slice(0, 6),
+  };
 }
 
 /** Live-token protocols by market cap, for the separate "already trading" table. */
@@ -323,6 +508,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     live_size: live.length,
+    summary: summarise(board),
     rows: board,
     live,
   };
@@ -384,7 +570,12 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
       if (t.length < 20 || t.length > 600) return `${r.slug} has a farm step of ${t.length} chars`;
     }
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} bad implied value`;
+    if (!(r.score >= 0 && r.score <= 100)) return `${r.slug} score out of range`;
+    if (r.value_band_usd.low > r.implied_value_usd || r.value_band_usd.high < r.implied_value_usd)
+      return `${r.slug} value band does not bracket the implied value`;
+    if (r.why.trim().length < 20) return `${r.slug} has no why-ranked rationale`;
   }
+  if (board.length > 0 && board[0]!.score !== 100) return 'top row score is not 100';
   return null;
 }
 

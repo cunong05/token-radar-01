@@ -24,16 +24,32 @@
       <li><b>Growth</b> — 7-day TVL change, clamped to −50%…+150%.</li>
       <li><b>Age</b> — days tracked with no token, up to 4 years of credit.</li>
       <li><b>Chains</b> — up to +12% for a protocol live on many chains.</li>
+      <li><b>Score</b> — 0–100, log-scaled across the board; 100 is the top row.</li>
+      <li><b>Value band</b> — low/high scenarios: sector multiple ∓0.06, growth halved in the low case.</li>
+      <li><b>Confidence</b> — graded from the record itself: growth reported, age known, TVL depth, chain spread.</li>
+      <li><b>Risk flags</b> — warnings read off each protocol's own record, shown in its detail view.</li>
     </ul>
-    <p class="caveat">“Pre-token” means the snapshot records no token — it is not proof a token does not exist. Wrapped, staked and bridged products of live tokens are excluded: they are packaging, not a launch. Nothing here predicts whether or when a token is issued.</p>
+    <p class="caveat">“Pre-token” means the snapshot records no token — it is not proof a token does not exist. Wrapped, staked and bridged products of live tokens are excluded: they are packaging, not a launch. Nothing here predicts whether or when a token is issued. Click any row for its score breakdown, why it ranks there, and its farm plan.</p>
+  </section>
+
+  <section class="spotlight" aria-label="Top 10 spotlight">
+    <h2>Top 10 spotlight <span class="spotnote" id="spotnote"></span></h2>
+    <div class="cards" id="cards"></div>
   </section>
 
   <section class="controls" aria-label="Board controls">
     <label>Search <input id="q" type="search" placeholder="name or slug…" autocomplete="off"></label>
     <label>Category <select id="cat"><option value="">All categories</option></select></label>
     <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+    <label>Confidence <select id="conf">
+      <option value="">Any confidence</option>
+      <option value="high">High only</option>
+      <option value="medium">Medium</option>
+      <option value="low">Low</option>
+    </select></label>
     <label>Sort <select id="sort">
       <option value="implied">Implied value ↓</option>
+      <option value="score">Score ↓</option>
       <option value="tvl">TVL ↓</option>
       <option value="growth">7-day growth ↓</option>
       <option value="age">Age ↓</option>
@@ -47,8 +63,8 @@
     <table id="board">
       <thead><tr>
         <th data-k="rank">#</th><th data-k="name">Protocol</th><th>Category</th><th>Chains</th>
-        <th data-k="tvl">TVL</th><th data-k="growth">7d</th><th data-k="age">Age</th>
-        <th data-k="implied">Implied value</th><th></th>
+        <th data-k="tvl" class="num">TVL</th><th data-k="growth" class="num">7d</th><th data-k="age" class="num">Age</th>
+        <th data-k="implied" class="num">Implied value</th><th data-k="score">Score</th><th>Confidence</th><th></th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>

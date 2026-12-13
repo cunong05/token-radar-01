@@ -1,7 +1,9 @@
 // Token launch radar entry point (Node 22, standard library only).
 //
-// Reads the sealed snapshot, scores the board with lib/radar.ts, and writes
-// everything the gate reads into the output directory:
+// Reads the sealed snapshot, scores the board with lib/radar.ts (model
+// radar-3: implied value plus score, value band, confidence, risk flags
+// and a why-ranked sentence per row), and writes everything the gate
+// reads into the output directory:
 //   board.json    the ranked board
 //   data.js       the same board, as the dashboard's dataset
 //   dashboard/    the page (copied from this repository)
@@ -87,7 +89,9 @@ writeFileSync(
   }),
 );
 
+const s = radar.summary;
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows ranked (${radar.live_size} live-token protocols set aside)\n` +
+    `token radar: model ${radar.model_version}, total implied $${s.total_implied_usd.toLocaleString('en-US')}, median $${s.median_implied_usd.toLocaleString('en-US')}, top 10 hold ${Math.round(s.top10_share * 100)}% (${s.watchlist_in_top10} watchlist), confidence high/medium/low ${s.confidence_counts.high}/${s.confidence_counts.medium}/${s.confidence_counts.low}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, dashboard (${dashFiles.length} files), screenshots (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
